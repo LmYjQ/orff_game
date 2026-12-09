@@ -1,0 +1,58 @@
+:root{color-scheme:light;font-family:system-ui,"Microsoft YaHei",sans-serif;color:#24312b;background:#f5f4ea;--green:#235c47;--line:#dedfd0;--muted:#54645a}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(1180px,calc(100% - 36px));margin:24px auto 48px}
+button,input,textarea{font:inherit}
+button,.button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c8d3c7;border-radius:8px;background:#fff;color:var(--green);padding:8px 13px;cursor:pointer;white-space:nowrap;font-weight:650}
+button:hover:not(:disabled),.button:hover{background:#e7f0e6}
+button:disabled{opacity:.47;cursor:default}
+button.primary{background:var(--green);color:#fff;border-color:var(--green)}
+button.primary:hover:not(:disabled){background:#194736}
+:focus-visible{outline:3px solid #b77527;outline-offset:2px}
+.heading,.stage-head,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.heading,.stage-head{justify-content:space-between}
+h1{margin:2px 0 16px;font-size:clamp(1.45rem,4vw,2.5rem);line-height:1.2}
+.brand{color:var(--green);font-weight:750;margin:0}
+h2{margin:0 0 14px;font-size:1.08rem}
+.panel{border:1px solid var(--line);border-radius:14px;background:#fffdf6;overflow:hidden}
+.stage-head{padding:13px 17px;color:var(--muted);font-size:.9rem}
+#position{font-weight:750;color:var(--green);font-size:1rem}
+canvas{display:block;width:100%;height:var(--track-height,240px)}
+nav{display:flex;gap:8px;overflow:auto;padding:12px 16px}
+nav button[aria-current=true]{background:#dceadf;border-color:#739d86}
+.transport,.controls{padding:14px 16px}
+.transport{margin:12px 0}
+#seek{flex:1 1 170px}
+#time{font-variant-numeric:tabular-nums;color:var(--muted);min-width:140px}
+input[type=range]{accent-color:var(--green)}
+.volume{display:flex;align-items:center;gap:5px}
+.volume input{width:76px}
+.teacher{display:grid;grid-template-columns:minmax(0, .85fr) minmax(0,1.15fr);gap:12px}
+.file-label{display:grid;gap:6px;margin-bottom:14px}
+input[type=file]{max-width:100%}
+.calibration{margin:10px 0}
+.calibration label{display:grid;gap:4px;flex:1;min-width:95px}
+input[type=number],textarea{border:1px solid #c8d3c7;border-radius:8px;background:white;color:inherit;padding:7px 9px;width:100%}
+textarea{display:block;min-height:275px;resize:vertical;margin:10px 0;font:14px/1.5 ui-monospace,monospace}
+details{margin-top:16px}
+summary{cursor:pointer;color:var(--green)}
+p[role=status],#expectedAudio,#scoreStatus{font-size:.87rem;color:var(--muted);overflow-wrap:anywhere}
+p[role=status],#expectedAudio{margin:9px 0 0}
+p:empty{display:none}
+.editor-head h2{margin:0 auto 0 0}
+.button{position:relative;overflow:hidden}
+.button input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.button:focus-within{outline:3px solid #b77527;outline-offset:2px}
+body.project .teacher{display:none}
+body.project main{width:calc(100% - 36px);max-width:none}
+body.project canvas{height:max(var(--track-height,240px),55vh)}
+@media(max-width:700px){.teacher{grid-template-columns:1fr}.volume{font-size:.85rem}}
+.waveform{margin:12px 0;padding:12px 16px 14px}
+.wave-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.wave-head h2{margin:0}
+.wave-head .hint{flex:1 1 260px;color:var(--muted);font-size:.85rem}
+#wave{display:block;width:100%;height:150px;margin-top:10px;border:1px solid var(--line);border-radius:10px;background:#f9f8ed;cursor:crosshair;touch-action:none}
+.tap-row{margin:12px 0 0}
+#tap{min-width:120px;padding:10px 18px;background:var(--green);border-color:var(--green);color:#fff;font-weight:700}
+#tap:hover:not(:disabled){background:#194736}
+#tapStatus{margin-top:8px}

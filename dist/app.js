@@ -1,0 +1,590 @@
+'use strict';
+
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
+const { audio, tracks, source } = ui;
+const context = tracks.getContext('2d');
+const colors = ['#b75038', '#246d83', '#58803d', '#815599'];
+const subscripts = '₀₁₂₃₄₅₆₇₈₉';
+let score;
+let mediaUrl;
+let mediaFile;
+let frame;
+let segmentButtons = [];
+let scoreFileRequest = 0;
+let taps = [];
+const defaultMedia = { name: '中国交响乐团 - 威廉退尔序曲 [mqms2].ogg', url: 'media/william-tell.ogg' };
+const ready = () => Boolean(mediaUrl && !audio.error && Number.isFinite(audio.duration) && audio.duration > 0);
+const endSeconds = () => secondsAt(score.endTick, score.bpm, score.offset);
+const format = seconds => seconds.toFixed(3);
+
+const waveLayer = document.createElement('canvas');
+const waveLayerContext = waveLayer.getContext('2d');
+const waveContext = ui.wave.getContext('2d');
+const WAVE_RATE = 500;
+const WAVE_MIN_SPAN = 0.2;
+let waveData;
+let waveVersion = 0;
+let waveRequest = 0;
+let waveView = { start: 0, end: 0 };
+let waveSignatureCache = '';
+let wavePointer;
+let decodeContext;
+
+const viewSpan = () => Math.max(1e-3, waveView.end - waveView.start);
+
+function waveTimeAt(clientX) {
+  const rect = ui.wave.getBoundingClientRect();
+  return waveView.start + (clientX - rect.left) / Math.max(1, rect.width) * viewSpan();
+}
+
+function setWaveButtons() {
+  for (const button of [ui.zoomIn, ui.zoomOut, ui.zoomFit]) button.disabled = !waveData;
+}
+
+function computePeaks(buffer) {
+  const count = Math.max(1, Math.ceil(buffer.duration * WAVE_RATE));
+  const peaks = new Float32Array(count * 2);
+  const channels = [];
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) channels.push(buffer.getChannelData(channel));
+  const samplesPerBin = buffer.sampleRate / WAVE_RATE;
+  for (let bin = 0; bin < count; bin++) {
+    const from = Math.floor(bin * samplesPerBin);
+    const to = Math.min(buffer.length, Math.floor((bin + 1) * samplesPerBin));
+    let low = 0;
+    let high = 0;
+    for (const data of channels) {
+      for (let sample = from; sample < to; sample++) {
+        const value = data[sample];
+        if (value < low) low = value;
+        if (value > high) high = value;
+      }
+    }
+    peaks[bin * 2] = low;
+    peaks[bin * 2 + 1] = high;
+  }
+  return { peaks, rate: WAVE_RATE, count, duration: buffer.duration };
+}
+
+async function loadWave(source) {
+  const request = ++waveRequest;
+  waveData = undefined;
+  waveVersion++;
+  waveView = { start: 0, end: 0 };
+  waveSignatureCache = '';
+  ui.waveStatus.textContent = '';
+  setWaveButtons();
+  drawWave();
+  try {
+    let data;
+    if (typeof source === 'string') {
+      const response = await fetch(source);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      data = await response.arrayBuffer();
+    } else {
+      data = await source.arrayBuffer();
+    }
+    if (!decodeContext) decodeContext = new (window.AudioContext || window.webkitAudioContext)();
+    const buffer = await decodeContext.decodeAudioData(data);
+    if (request !== waveRequest) return;
+    waveData = computePeaks(buffer);
+    waveVersion++;
+    waveView = { start: 0, end: waveData.duration };
+    setWaveButtons();
+    drawWave();
+  } catch {
+    if (request !== waveRequest) return;
+    ui.waveStatus.textContent = '无法解码该音频，波形不可用；仍可尝试直接播放。';
+    setWaveButtons();
+    drawWave();
+  }
+}
+
+function draw(tick) {
+  const { width, height } = tracks.getBoundingClientRect();
+  if (!width || !height) return;
+  const ratio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (tracks.width !== pixelWidth || tracks.height !== pixelHeight) {
+    tracks.width = pixelWidth;
+    tracks.height = pixelHeight;
+  }
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  const labelWidth = Math.min(145, width * 0.3);
+  const guide = labelWidth + 22;
+  const beatWidth = Math.max(48, (width - guide) / 7);
+  const barTicks = score.beats * 12;
+  const rowHeight = (height - 30) / score.parts.length;
+  const displayTick = Math.min(tick, score.endTick);
+  const xAt = at => guide + (at - displayTick) / 12 * beatWidth;
+  const first = Math.max(0, Math.floor((displayTick - 22 / beatWidth * 12) / barTicks));
+  const last = Math.min(score.measures.length - 1, Math.floor((displayTick + (width - guide) / beatWidth * 12) / barTicks));
+
+  for (const [row, part] of score.parts.entries()) {
+    const top = 30 + row * rowHeight;
+    context.fillStyle = row % 2 ? '#f2f3e7' : '#f9f8ed';
+    context.fillRect(0, top, width, rowHeight - 2);
+    context.fillStyle = colors[row % colors.length];
+    context.font = 'bold 15px system-ui, sans-serif';
+    context.textBaseline = 'middle';
+    context.fillText(part.label, 14, top + rowHeight / 2, Math.max(10, labelWidth - 20));
+  }
+
+  context.save();
+  context.beginPath();
+  context.rect(labelWidth, 0, width - labelWidth, height);
+  context.clip();
+  for (let index = first; index <= last; index++) {
+    const bar = score.measures[index];
+    const start = index * barTicks;
+    for (let beat = 0; beat < score.beats; beat++) {
+      const x = xAt(start + beat * 12);
+      context.fillStyle = beat ? '#e0e4d6' : '#a4b6a6';
+      context.fillRect(x, 25, beat ? 1 : 2, height - 25);
+      if (beat === 0) {
+        context.fillStyle = '#52645a';
+        context.font = '13px system-ui, sans-serif';
+        context.textBaseline = 'middle';
+        context.fillText(String(index + 1), x + 5, 14);
+      }
+    }
+    for (const [row, part] of score.parts.entries()) {
+      const groups = bar.patterns.get(part.id) || [];
+      const y = 30 + (row + 0.5) * rowHeight;
+      for (const [beat, group] of groups.entries()) {
+        for (let slot = 0; slot < group.length; slot++) {
+          const symbol = group[slot];
+          if (symbol === '-') continue;
+          const at = start + 12 * (beat + slot / group.length);
+          const near = Math.abs(at - tick) <= Math.min(1.35, 5 / group.length);
+          const radius = Math.min(symbol === 'X' ? 12 : 8, beatWidth / group.length * 0.42, rowHeight * 0.28);
+          context.beginPath();
+          context.fillStyle = colors[row % colors.length];
+          if (near) {
+            context.shadowColor = context.fillStyle;
+            context.shadowBlur = 14;
+          }
+          context.arc(xAt(at), y, radius * (near ? 1.25 : 1), 0, Math.PI * 2);
+          context.fill();
+          context.shadowBlur = 0;
+        }
+      }
+    }
+  }
+  context.fillStyle = '#285d48';
+  context.globalAlpha = 0.65;
+  context.fillRect(guide - 1, 24, 2, height - 24);
+  context.restore();
+}
+
+function renderWaveLayer(width, height, ratio, pxPerSecond) {
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (waveLayer.width !== pixelWidth || waveLayer.height !== pixelHeight) {
+    waveLayer.width = pixelWidth;
+    waveLayer.height = pixelHeight;
+  }
+  const context = waveLayerContext;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = '#f9f8ed';
+  context.fillRect(0, 0, width, height);
+  if (score && score.bpm > 0) {
+    const beatPixels = pxPerSecond * 60 / score.bpm;
+    const barPixels = beatPixels * score.beats;
+    const showBeats = beatPixels >= 6;
+    const showBars = barPixels >= 10;
+    const showNumbers = barPixels >= 26;
+    const firstBeat = Math.max(0, Math.ceil((waveView.start - score.offset) * score.bpm / 60));
+    const lastBeat = Math.min(firstBeat + 4000, Math.floor((waveView.end - score.offset) * score.bpm / 60));
+    for (let beat = firstBeat; beat <= lastBeat; beat++) {
+      const bar = beat % score.beats === 0;
+      if (bar ? !showBars : !showBeats) continue;
+      const x = Math.round((secondsAt(beat * 12, score.bpm, score.offset) - waveView.start) * pxPerSecond) + 0.5;
+      context.strokeStyle = bar ? 'rgba(35, 92, 71, 0.42)' : 'rgba(35, 92, 71, 0.14)';
+      context.lineWidth = bar ? 1.5 : 1;
+      context.beginPath();
+      context.moveTo(x, bar ? 14 : 20);
+      context.lineTo(x, height);
+      context.stroke();
+      if (showNumbers && bar) {
+        context.fillStyle = 'rgba(35, 92, 71, 0.62)';
+        context.font = '11px system-ui, sans-serif';
+        context.textBaseline = 'top';
+        context.fillText(String(beat / score.beats + 1), x + 3, 2);
+      }
+    }
+  }
+  const { peaks, rate, count } = waveData;
+  const mid = height / 2;
+  const amplitude = mid - 5;
+  context.fillStyle = '#7d9d8b';
+  for (let x = 0; x < width; x++) {
+    let from = Math.floor((waveView.start + x / pxPerSecond) * rate);
+    let to = Math.ceil((waveView.start + (x + 1) / pxPerSecond) * rate);
+    from = Math.max(0, Math.min(count - 1, from));
+    to = Math.max(from + 1, Math.min(count, to));
+    let low = 0;
+    let high = 0;
+    for (let bin = from; bin < to; bin++) {
+      if (peaks[bin * 2] < low) low = peaks[bin * 2];
+      if (peaks[bin * 2 + 1] > high) high = peaks[bin * 2 + 1];
+    }
+    const top = mid - high * amplitude;
+    const bottom = mid - low * amplitude;
+    context.fillRect(x, top, 1, Math.max(1, bottom - top));
+  }
+}
+
+function drawWave() {
+  const { width, height } = ui.wave.getBoundingClientRect();
+  if (!width || !height) return;
+  const ratio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (ui.wave.width !== pixelWidth || ui.wave.height !== pixelHeight) {
+    ui.wave.width = pixelWidth;
+    ui.wave.height = pixelHeight;
+  }
+  waveContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+  waveContext.clearRect(0, 0, width, height);
+  waveContext.fillStyle = '#f9f8ed';
+  waveContext.fillRect(0, 0, width, height);
+  if (!waveData) {
+    waveContext.fillStyle = '#8a9a90';
+    waveContext.font = '13px system-ui, sans-serif';
+    waveContext.textAlign = 'center';
+    waveContext.textBaseline = 'middle';
+    waveContext.fillText(mediaFile ? '正在读取波形…' : '选择录音后显示波形', width / 2, height / 2);
+    return;
+  }
+  const pxPerSecond = width / viewSpan();
+  const signature = [waveVersion, waveView.start, waveView.end, score?.bpm, score?.offset, score?.beats, width, height, ratio].join('|');
+  if (signature !== waveSignatureCache) {
+    renderWaveLayer(width, height, ratio, pxPerSecond);
+    waveSignatureCache = signature;
+  }
+  waveContext.drawImage(waveLayer, 0, 0, width, height);
+  const offsetX = (score.offset - waveView.start) * pxPerSecond;
+  if (offsetX >= -2 && offsetX <= width + 2) {
+    waveContext.fillStyle = '#235c47';
+    waveContext.fillRect(offsetX - 1, 0, 2, height);
+    waveContext.beginPath();
+    waveContext.moveTo(offsetX + 1, 0);
+    waveContext.lineTo(offsetX + 10, 5);
+    waveContext.lineTo(offsetX + 1, 10);
+    waveContext.closePath();
+    waveContext.fill();
+  }
+  const playX = (audio.currentTime - waveView.start) * pxPerSecond;
+  if (Number.isFinite(playX) && playX >= 0 && playX <= width) {
+    waveContext.fillStyle = '#c2562e';
+    waveContext.fillRect(playX - 1, 0, 2, height);
+  }
+}
+
+function setWaveView(start, end) {
+  if (!waveData) return;
+  const duration = waveData.duration;
+  const span = Math.min(duration, Math.max(WAVE_MIN_SPAN, end - start));
+  const from = Math.min(Math.max(0, start), Math.max(0, duration - span));
+  waveView = { start: from, end: from + span };
+  waveSignatureCache = '';
+  drawWave();
+}
+
+function zoomWave(factor, anchorTime) {
+  if (!waveData) return;
+  const span = viewSpan();
+  const anchor = Math.min(waveView.end, Math.max(waveView.start,
+    Number.isFinite(anchorTime) ? anchorTime : (waveView.start + waveView.end) / 2));
+  const nextSpan = Math.min(waveData.duration, Math.max(WAVE_MIN_SPAN, span / factor));
+  const keep = (anchor - waveView.start) / span;
+  setWaveView(anchor - nextSpan * keep, anchor - nextSpan * keep + nextSpan);
+}
+
+function refresh() {
+  if (!score) return;
+  const loaded = ready();
+  const seconds = audio.currentTime;
+  const rawTick = tickAt(seconds, score.bpm, score.offset);
+  const tick = Math.abs(rawTick - Math.round(rawTick)) < 1e-7 ? Math.round(rawTick) : rawTick;
+  const barTicks = score.beats * 12;
+  const bar = Math.min(score.measures.length - 1, Math.max(0, Math.floor(tick / barTicks)));
+  const beat = Math.floor((Math.max(tick, 0) % barTicks) / 12) + 1;
+  ui.position.textContent = !loaded ? '等待录音' : tick < 0 ? '准备' : tick >= score.endTick
+    ? '谱面结束' : `第 ${bar + 1} 小节 · 第 ${beat} 拍`;
+  ui.play.textContent = audio.paused ? '播放' : '暂停';
+  for (const element of [ui.play, ui.restart, ui.seek, ui.mark]) element.disabled = !loaded;
+  ui.seek.max = loaded ? audio.duration : 0;
+  ui.seek.value = loaded ? seconds : 0;
+  ui.time.value = loaded ? `${format(seconds)} / ${format(audio.duration)} 秒` : '0.000 / — 秒';
+  ui.mediaStatus.textContent = !mediaFile ? '选择本地音频（MP3、WAV、OGG、M4A）开始测试。'
+    : audio.error ? `无法播放「${mediaFile.name}」，请检查音频格式或换一个文件。`
+    : !loaded ? `正在读取「${mediaFile.name}」…`
+    : score.offset >= audio.duration ? `「${mediaFile.name}」 · 首拍超出录音时长，请调整首拍秒数。`
+    : audio.ended && audio.duration < endSeconds() ? `录音已结束，可用音频 ${format(audio.duration)} 秒，谱尾在 ${format(endSeconds())} 秒。`
+    : mediaFile.name;
+
+  const active = tick < 0 ? -1 : score.segments.findLastIndex(segment => segment.startTick <= tick);
+  for (const [index, button] of segmentButtons.entries()) {
+    const target = secondsAt(score.segments[index].startTick, score.bpm, score.offset);
+    button.disabled = !loaded || target >= audio.duration;
+    button.setAttribute('aria-current', String(index === active && loaded));
+    button.title = loaded ? `第 ${score.segments[index].startTick / barTicks + 1} 小节 · ${format(target)} 秒` : '请先选择录音';
+  }
+  if (waveData && !audio.paused && !audio.seeking) {
+    const span = viewSpan();
+    if (seconds < waveView.start || seconds > waveView.end) {
+      const start = Math.min(Math.max(0, seconds - span / 2), Math.max(0, waveData.duration - span));
+      waveView = { start, end: start + span };
+      waveSignatureCache = '';
+    }
+  }
+  draw(loaded ? tick : 0);
+  drawWave();
+}
+
+function follow() {
+  frame = undefined;
+  if (!audio.paused && !audio.seeking && audio.currentTime >= endSeconds()) {
+    audio.pause();
+    audio.currentTime = endSeconds();
+  }
+  refresh();
+  if (!audio.paused) frame = requestAnimationFrame(follow);
+}
+
+function seekTo(seconds) {
+  if (ready()) {
+    if (seconds >= endSeconds()) audio.pause();
+    audio.currentTime = Math.min(audio.duration, Math.max(0, seconds));
+  }
+  refresh();
+}
+
+function loadScore(text) {
+  let compiled;
+  try {
+    compiled = compile(text);
+  } catch (error) {
+    ui.scoreStatus.textContent = error.message;
+    return false;
+  }
+  audio.pause();
+  score = compiled;
+  source.value = text;
+  ui.calStatus.textContent = '';
+  ui.title.textContent = score.title;
+  ui.summary.textContent = `${score.meter} 拍 · ${score.measures.length} 小节`;
+  ui.expectedAudio.textContent = score.audioName ? `谱面伴奏文件 · ${score.audioName}` : '';
+  ui.bpm.value = score.bpm;
+  ui.offset.value = score.offset;
+  tracks.style.setProperty('--track-height', `${Math.max(210, score.parts.length * 63 + 30)}px`);
+  const counts = new Map();
+  for (const segment of score.segments) counts.set(segment.name, segment.occurrence);
+  segmentButtons = score.segments.map(segment => {
+    const button = document.createElement('button');
+    const suffix = String(segment.occurrence).replace(/\d/g, digit => subscripts[Number(digit)]);
+    button.textContent = segment.name + (counts.get(segment.name) > 1 ? suffix : '');
+    button.addEventListener('click', () => seekTo(secondsAt(segment.startTick, score.bpm, score.offset)));
+    return button;
+  });
+  ui.segments.replaceChildren(...segmentButtons);
+  ui.scoreStatus.textContent = '乐谱已应用';
+  refresh();
+  return true;
+}
+
+function calibrate(field, input, value) {
+  const isBpm = field === '速度';
+  if (!isBpm) value = Math.round(value * 1000) / 1000;
+  const valid = Number.isFinite(value) && (isBpm ? value > 0 : value >= 0 && (!ready() || value < audio.duration));
+  if (!valid) {
+    ui.calStatus.textContent = isBpm ? 'BPM 须为正数。' : '首拍须为非负秒数，并早于录音结束。';
+    input.value = isBpm ? score.bpm : score.offset;
+    return;
+  }
+  if (isBpm) score.bpm = value;
+  else score.offset = value;
+  input.value = value;
+  source.value = updateField(source.value, field, value);
+  ui.calStatus.textContent = '已更新文本乐谱。';
+  refresh();
+}
+
+ui.bpm.addEventListener('change', () => calibrate('速度', ui.bpm, ui.bpm.valueAsNumber));
+ui.offset.addEventListener('change', () => calibrate('起始时间', ui.offset, ui.offset.valueAsNumber));
+ui.mark.addEventListener('click', () => calibrate('起始时间', ui.offset, audio.currentTime));
+for (const [button, delta] of [[ui.earlier, -0.01], [ui.later, 0.01]]) {
+  button.addEventListener('click', () => {
+    const offset = Math.max(0, Math.round((score.offset + delta) * 1e6) / 1e6);
+    calibrate('起始时间', ui.offset, offset);
+  });
+}
+
+function tapBpm() {
+  if (taps.length < 2) return undefined;
+  const span = taps[taps.length - 1] - taps[0];
+  return span > 0 ? 60 * (taps.length - 1) * 1000 / span : undefined;
+}
+
+function updateTap() {
+  const bpm = tapBpm();
+  ui.resetTap.disabled = !taps.length;
+  ui.applyTap.disabled = bpm === undefined;
+  ui.tapStatus.textContent = bpm === undefined
+    ? (taps.length ? '再敲一次即可计算平均间隔。' : '跟随音乐连续敲击，按平均间隔计算 BPM。')
+    : `已敲击 ${taps.length} 次 · 平均 ${bpm.toFixed(2)} BPM`;
+}
+
+ui.tap.addEventListener('click', () => {
+  const now = performance.now();
+  if (taps.length && now - taps[taps.length - 1] > 3500) taps = [];
+  taps.push(now);
+  updateTap();
+});
+ui.resetTap.addEventListener('click', () => {
+  taps = [];
+  updateTap();
+});
+ui.applyTap.addEventListener('click', () => {
+  const bpm = tapBpm();
+  if (bpm === undefined) return;
+  calibrate('速度', ui.bpm, Number(bpm.toFixed(2)));
+  ui.tapStatus.textContent = `已应用 ${bpm.toFixed(2)} BPM。继续敲击可重新测量。`;
+  taps = [];
+  ui.resetTap.disabled = true;
+  ui.applyTap.disabled = true;
+});
+
+ui.zoomIn.addEventListener('click', () => zoomWave(1.6));
+ui.zoomOut.addEventListener('click', () => zoomWave(1 / 1.6));
+ui.zoomFit.addEventListener('click', () => { if (waveData) setWaveView(0, waveData.duration); });
+ui.wave.addEventListener('wheel', event => {
+  if (!waveData) return;
+  event.preventDefault();
+  zoomWave(event.deltaY < 0 ? 1.5 : 1 / 1.5, waveTimeAt(event.clientX));
+}, { passive: false });
+ui.wave.addEventListener('pointerdown', event => {
+  if (!waveData) return;
+  ui.wave.setPointerCapture(event.pointerId);
+  wavePointer = { id: event.pointerId, x: event.clientX, start: waveView.start, end: waveView.end, moved: false };
+});
+ui.wave.addEventListener('pointermove', event => {
+  if (!wavePointer || event.pointerId !== wavePointer.id) return;
+  if (!wavePointer.moved && Math.abs(event.clientX - wavePointer.x) > 3) wavePointer.moved = true;
+  if (!wavePointer.moved) return;
+  const rect = ui.wave.getBoundingClientRect();
+  const span = wavePointer.end - wavePointer.start;
+  const shift = (event.clientX - wavePointer.x) / Math.max(1, rect.width) * span;
+  const start = Math.min(Math.max(0, wavePointer.start - shift), Math.max(0, waveData.duration - span));
+  waveView = { start, end: start + span };
+  waveSignatureCache = '';
+  drawWave();
+});
+ui.wave.addEventListener('pointerup', event => {
+  if (!wavePointer || event.pointerId !== wavePointer.id) return;
+  const dragged = wavePointer.moved;
+  wavePointer = undefined;
+  if (!dragged) seekTo(waveTimeAt(event.clientX));
+});
+ui.wave.addEventListener('pointercancel', () => { wavePointer = undefined; });
+ui.wave.addEventListener('dblclick', event => {
+  if (!waveData) return;
+  calibrate('起始时间', ui.offset, Math.max(0, waveTimeAt(event.clientX)));
+});
+
+function useMedia(name, url) {
+  audio.pause();
+  ui.calStatus.textContent = '';
+  const previousUrl = mediaUrl;
+  mediaFile = { name };
+  mediaUrl = url;
+  audio.src = url;
+  if (previousUrl && previousUrl.startsWith('blob:')) URL.revokeObjectURL(previousUrl);
+  score.audioName = name.replace(/[#\r\n]/g, ' ');
+  source.value = updateField(source.value, '伴奏', score.audioName);
+  ui.expectedAudio.textContent = `谱面伴奏文件 · ${score.audioName}`;
+  refresh();
+}
+
+ui.audioFile.addEventListener('change', () => {
+  const file = ui.audioFile.files[0];
+  if (!file) return;
+  useMedia(file.name, URL.createObjectURL(file));
+  void loadWave(file);
+});
+for (const event of ['loadedmetadata', 'durationchange', 'loadstart', 'timeupdate', 'seeking', 'seeked', 'pause', 'ended', 'error']) {
+  audio.addEventListener(event, refresh);
+}
+audio.addEventListener('play', () => {
+  if (frame === undefined) frame = requestAnimationFrame(follow);
+  refresh();
+});
+
+async function play() {
+  try {
+    await audio.play();
+  } catch (error) {
+    if (error.name !== 'AbortError') ui.mediaStatus.textContent = '无法开始播放，请重新选择录音。';
+  }
+}
+ui.play.addEventListener('click', () => {
+  if (!audio.paused) {
+    audio.pause();
+    return;
+  }
+  if (audio.ended || audio.currentTime >= endSeconds() - 1e-7) seekTo(0);
+  void play();
+});
+ui.restart.addEventListener('click', () => {
+  seekTo(0);
+  void play();
+});
+ui.seek.addEventListener('input', () => seekTo(ui.seek.valueAsNumber));
+ui.volume.addEventListener('input', () => { audio.volume = ui.volume.valueAsNumber; });
+ui.project.addEventListener('click', () => {
+  const active = document.body.classList.toggle('project');
+  ui.project.setAttribute('aria-pressed', String(active));
+  ui.project.textContent = active ? '退出投影' : '课堂投影';
+  refresh();
+});
+new ResizeObserver(refresh).observe(tracks);
+new ResizeObserver(() => { waveSignatureCache = ''; drawWave(); }).observe(ui.wave);
+ui.compile.addEventListener('click', () => loadScore(source.value));
+source.addEventListener('input', () => { ui.scoreStatus.textContent = '有未应用的修改'; });
+ui.scoreFile.addEventListener('change', async () => {
+  const file = ui.scoreFile.files[0];
+  if (!file) return;
+  ui.scoreFile.value = '';
+  const request = ++scoreFileRequest;
+  try {
+    const text = await file.text();
+    if (request === scoreFileRequest) {
+      source.value = text;
+      loadScore(text);
+    }
+  } catch {
+    if (request === scoreFileRequest) ui.scoreStatus.textContent = '无法读取谱文件。';
+  }
+});
+ui.save.addEventListener('click', () => {
+  let parsed;
+  try {
+    parsed = compile(source.value);
+  } catch (error) {
+    ui.scoreStatus.textContent = error.message;
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([source.value], { type: 'text/plain;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${parsed.title.replace(/[\\/:*?"<>|]/g, '_')}.orff`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+loadScore(example);
+useMedia(defaultMedia.name, defaultMedia.url);
+void loadWave(defaultMedia.url);
