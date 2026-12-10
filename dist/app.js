@@ -12,9 +12,10 @@ let frame;
 let segmentButtons = [];
 let scoreFileRequest = 0;
 let taps = [];
+let timingEpoch = 0;
 const defaultMedia = { name: '中国交响乐团 - 威廉退尔序曲 [mqms2].ogg', url: 'media/william-tell.ogg' };
 const ready = () => Boolean(mediaUrl && !audio.error && Number.isFinite(audio.duration) && audio.duration > 0);
-const endSeconds = () => secondsAt(score.endTick, score.bpm, score.offset);
+const endSeconds = () => score.timing.endSeconds;
 const format = seconds => seconds.toFixed(3);
 
 const waveLayer = document.createElement('canvas');
@@ -190,25 +191,27 @@ function renderWaveLayer(width, height, ratio, pxPerSecond) {
   context.clearRect(0, 0, width, height);
   context.fillStyle = '#f9f8ed';
   context.fillRect(0, 0, width, height);
-  if (score && score.bpm > 0) {
-    const beatPixels = pxPerSecond * 60 / score.bpm;
-    const barPixels = beatPixels * score.beats;
-    const showBeats = beatPixels >= 6;
-    const showBars = barPixels >= 10;
-    const showNumbers = barPixels >= 26;
-    const firstBeat = Math.max(0, Math.ceil((waveView.start - score.offset) * score.bpm / 60));
-    const lastBeat = Math.min(firstBeat + 4000, Math.floor((waveView.end - score.offset) * score.bpm / 60));
+  if (score?.timing) {
+    const firstBeat = Math.max(0, Math.ceil(tickAt(waveView.start, score.timing) / 12));
+    const lastBeat = Math.min(
+      Math.floor(score.endTick / 12),
+      Math.ceil(tickAt(waveView.end, score.timing) / 12),
+      firstBeat + 4000,
+    );
     for (let beat = firstBeat; beat <= lastBeat; beat++) {
+      const start = secondsAt(beat * 12, score.timing);
+      const beatPixels = (secondsAt(beat * 12 + 12, score.timing) - start) * pxPerSecond;
+      const barPixels = beatPixels * score.beats;
       const bar = beat % score.beats === 0;
-      if (bar ? !showBars : !showBeats) continue;
-      const x = Math.round((secondsAt(beat * 12, score.bpm, score.offset) - waveView.start) * pxPerSecond) + 0.5;
+      if (bar ? barPixels < 10 : beatPixels < 6) continue;
+      const x = Math.round((start - waveView.start) * pxPerSecond) + 0.5;
       context.strokeStyle = bar ? 'rgba(35, 92, 71, 0.42)' : 'rgba(35, 92, 71, 0.14)';
       context.lineWidth = bar ? 1.5 : 1;
       context.beginPath();
       context.moveTo(x, bar ? 14 : 20);
       context.lineTo(x, height);
       context.stroke();
-      if (showNumbers && bar) {
+      if (bar && barPixels >= 26) {
         context.fillStyle = 'rgba(35, 92, 71, 0.62)';
         context.font = '11px system-ui, sans-serif';
         context.textBaseline = 'top';
@@ -260,7 +263,7 @@ function drawWave() {
     return;
   }
   const pxPerSecond = width / viewSpan();
-  const signature = [waveVersion, waveView.start, waveView.end, score?.bpm, score?.offset, score?.beats, width, height, ratio].join('|');
+  const signature = [waveVersion, waveView.start, waveView.end, timingEpoch, score?.beats, width, height, ratio].join('|');
   if (signature !== waveSignatureCache) {
     renderWaveLayer(width, height, ratio, pxPerSecond);
     waveSignatureCache = signature;
@@ -308,7 +311,7 @@ function refresh() {
   if (!score) return;
   const loaded = ready();
   const seconds = audio.currentTime;
-  const rawTick = tickAt(seconds, score.bpm, score.offset);
+  const rawTick = tickAt(seconds, score.timing);
   const tick = Math.abs(rawTick - Math.round(rawTick)) < 1e-7 ? Math.round(rawTick) : rawTick;
   const barTicks = score.beats * 12;
   const bar = Math.min(score.measures.length - 1, Math.max(0, Math.floor(tick / barTicks)));
@@ -328,8 +331,15 @@ function refresh() {
     : mediaFile.name;
 
   const active = tick < 0 ? -1 : score.segments.findLastIndex(segment => segment.startTick <= tick);
+  if (document.activeElement !== ui.bpm) {
+    const scope = tempoTargetAt(score, tick);
+    const shown = bpmAt(score, tick);
+    if (ui.bpm.valueAsNumber !== shown) ui.bpm.value = shown;
+    const label = !scope ? '全局' : `${scope.kind} ${scope.name}`;
+    if (ui.bpmTarget && ui.bpmTarget.textContent !== label) ui.bpmTarget.textContent = label;
+  }
   for (const [index, button] of segmentButtons.entries()) {
-    const target = secondsAt(score.segments[index].startTick, score.bpm, score.offset);
+    const target = secondsAt(score.segments[index].startTick, score.timing);
     button.disabled = !loaded || target >= audio.duration;
     button.setAttribute('aria-current', String(index === active && loaded));
     button.title = loaded ? `第 ${score.segments[index].startTick / barTicks + 1} 小节 · ${format(target)} 秒` : '请先选择录音';
@@ -374,12 +384,13 @@ function loadScore(text) {
   }
   audio.pause();
   score = compiled;
+  timingEpoch++;
   source.value = text;
   ui.calStatus.textContent = '';
   ui.title.textContent = score.title;
   ui.summary.textContent = `${score.meter} 拍 · ${score.measures.length} 小节`;
   ui.expectedAudio.textContent = score.audioName ? `谱面伴奏文件 · ${score.audioName}` : '';
-  ui.bpm.value = score.bpm;
+  ui.bpm.value = bpmAt(score, 0);
   ui.offset.value = score.offset;
   tracks.style.setProperty('--track-height', `${Math.max(210, score.parts.length * 63 + 30)}px`);
   const counts = new Map();
@@ -388,7 +399,7 @@ function loadScore(text) {
     const button = document.createElement('button');
     const suffix = String(segment.occurrence).replace(/\d/g, digit => subscripts[Number(digit)]);
     button.textContent = segment.name + (counts.get(segment.name) > 1 ? suffix : '');
-    button.addEventListener('click', () => seekTo(secondsAt(segment.startTick, score.bpm, score.offset)));
+    button.addEventListener('click', () => seekTo(secondsAt(segment.startTick, score.timing)));
     return button;
   });
   ui.segments.replaceChildren(...segmentButtons);
@@ -403,15 +414,44 @@ function calibrate(field, input, value) {
   const valid = Number.isFinite(value) && (isBpm ? value > 0 : value >= 0 && (!ready() || value < audio.duration));
   if (!valid) {
     ui.calStatus.textContent = isBpm ? 'BPM 须为正数。' : '首拍须为非负秒数，并早于录音结束。';
-    input.value = isBpm ? score.bpm : score.offset;
-    return;
+    input.value = isBpm ? bpmAt(score, tickAt(audio.currentTime, score.timing)) : score.offset;
+    return undefined;
   }
-  if (isBpm) score.bpm = value;
-  else score.offset = value;
+  if (!isBpm) {
+    score.offset = value;
+    input.value = value;
+    source.value = updateField(source.value, '起始时间', value);
+    rebuildTempo(score);
+    timingEpoch++;
+    ui.calStatus.textContent = '已更新文本乐谱。';
+    refresh();
+    return '首拍';
+  }
+  const tick = tickAt(audio.currentTime, score.timing);
+  const target = tick >= 0 ? tempoTargetAt(score, tick) : undefined;
+  if (target && score.barNames.has(target.name) && score.sectionNames.has(target.name)) {
+    ui.calStatus.textContent = `无法单独设置「${target.name}」的速度：已有同名小节与乐段。`;
+    input.value = bpmAt(score, tick);
+    return undefined;
+  }
+  let label = '全局速度';
+  if (target) {
+    const entry = score.tempos.get(target.name) ?? {};
+    entry.bpm = value;
+    score.tempos.set(target.name, entry);
+    source.value = updateTempo(source.value, target.name, value);
+    label = `${target.kind} ${target.name}`;
+    ui.calStatus.textContent = `已更新${label}的速度。`;
+  } else {
+    score.bpm = value;
+    source.value = updateField(source.value, '速度', value);
+    ui.calStatus.textContent = '已更新全局速度。';
+  }
+  rebuildTempo(score);
+  timingEpoch++;
   input.value = value;
-  source.value = updateField(source.value, field, value);
-  ui.calStatus.textContent = '已更新文本乐谱。';
   refresh();
+  return label;
 }
 
 ui.bpm.addEventListener('change', () => calibrate('速度', ui.bpm, ui.bpm.valueAsNumber));
@@ -452,8 +492,8 @@ ui.resetTap.addEventListener('click', () => {
 ui.applyTap.addEventListener('click', () => {
   const bpm = tapBpm();
   if (bpm === undefined) return;
-  calibrate('速度', ui.bpm, Number(bpm.toFixed(2)));
-  ui.tapStatus.textContent = `已应用 ${bpm.toFixed(2)} BPM。继续敲击可重新测量。`;
+  const label = calibrate('速度', ui.bpm, Number(bpm.toFixed(2)));
+  ui.tapStatus.textContent = `已应用 ${bpm.toFixed(2)} BPM${label ? `（${label}）` : ''}。继续敲击可重新测量。`;
   taps = [];
   ui.resetTap.disabled = true;
   ui.applyTap.disabled = true;

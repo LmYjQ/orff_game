@@ -32,6 +32,7 @@ input[type=range]{accent-color:var(--green)}
 input[type=file]{max-width:100%}
 .calibration{margin:10px 0}
 .calibration label{display:grid;gap:4px;flex:1;min-width:95px}
+#bpmTarget{color:var(--muted);font-size:.8rem;font-weight:500}
 input[type=number],textarea{border:1px solid #c8d3c7;border-radius:8px;background:white;color:inherit;padding:7px 9px;width:100%}
 textarea{display:block;min-height:275px;resize:vertical;margin:10px 0;font:14px/1.5 ui-monospace,monospace}
 details{margin-top:16px}

@@ -48,7 +48,7 @@
       <h2>录音校准</h2>
       <label class="file-label">本地录音 <input id="audioFile" type="file" accept="audio/*,.mp3,.wav,.ogg,.oga,.m4a"></label>
       <div class="row calibration">
-        <label>BPM<input id="bpm" type="number" min="0" step="any"></label>
+        <label><span>BPM <span id="bpmTarget" class="scope"></span></span><input id="bpm" type="number" min="0" step="any"></label>
         <label>首拍秒数<input id="offset" type="number" min="0" step="any"></label>
       </div>
       <div class="row">

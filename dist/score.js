@@ -35,6 +35,7 @@ A B C B A`;
 
 const MAX_ITEMS = 4000;
 const fieldPattern = /^([ \t]*)(标题|拍号|速度|伴奏|起始时间)(\s*[:：][ \t]*)([^#]*?)([ \t]*(?:#.*)?)$/;
+const tempoLinePattern = /^([ \t]*)([^\s=()*]+)(\s*=\s*)([^#]*?)([ \t]*(?:#.*)?)$/;
 
 function expand(expression, lookup, fail) {
   const tokens = expression.match(/[^\s()*]+|[()*]/g) || [];
@@ -69,6 +70,7 @@ function compile(source) {
   const instruments = new Map();
   const templates = new Map();
   const sections = new Map();
+  const tempos = new Map();
   const form = [];
   let mode = '';
   let measure;
@@ -87,7 +89,7 @@ function compile(source) {
         templates.set(bar[1], measure);
         mode = '小节';
       } else {
-        if (!['乐器', '乐段', '曲式'].includes(name)) failAt(line, `无法识别 [${name}]`);
+        if (!['乐器', '乐段', '曲式', '速度'].includes(name)) failAt(line, `无法识别 [${name}]`);
         mode = name;
       }
       continue;
@@ -96,11 +98,11 @@ function compile(source) {
       form.push({ value, line });
       continue;
     }
-    const pattern = ['乐器', '乐段'].includes(mode) ? /^([^\s=()*]+)\s*=\s*(.+)$/ : /^([^\s:：]+)\s*[:：]\s*(.*)$/;
+    const pattern = ['乐器', '乐段', '速度'].includes(mode) ? /^([^\s=()*]+)\s*=\s*(.+)$/ : /^([^\s:：]+)\s*[:：]\s*(.*)$/;
     const entry = value.match(pattern);
     if (!entry) failAt(line, '无法识别此行');
     const [, id, content] = entry;
-    const target = ({ 乐器: instruments, 小节: measure?.rows, 乐段: sections })[mode] || fields;
+    const target = ({ 乐器: instruments, 小节: measure?.rows, 乐段: sections, 速度: tempos })[mode] || fields;
     if (target.has(id)) failAt(line, `${id} 重复定义`);
     target.set(id, { content, line });
   }
@@ -111,6 +113,13 @@ function compile(source) {
   const offset = Number(fields.get('起始时间')?.content ?? 0);
   if (!Number.isFinite(bpm) || bpm <= 0) failAt(fields.get('速度')?.line, '速度须为正数');
   if (!Number.isFinite(offset) || offset < 0) failAt(fields.get('起始时间')?.line, '起始时间须为非负秒数');
+  for (const [name, entry] of tempos) {
+    const value = Number(entry.content);
+    if (!Number.isFinite(value) || value <= 0) failAt(entry.line, `速度 ${name} 须为正数`);
+    if (templates.has(name) && sections.has(name)) failAt(entry.line, `速度 ${name} 同时是小节和乐段，请改名`);
+    if (!templates.has(name) && !sections.has(name)) failAt(entry.line, `找不到乐段或小节 ${name}`);
+    entry.bpm = value;
+  }
   if (!instruments.size) failAt(0, '请定义至少一个乐器');
   if (!form.length) failAt(0, '请填写曲式');
   const parts = [...instruments].map(([id, entry]) => ({ id, label: entry.content }));
@@ -152,15 +161,18 @@ function compile(source) {
     if (measures.length + bars.length > MAX_ITEMS) failAt(0, '曲式展开超过 4000 小节');
     const occurrence = (occurrences.get(name) || 0) + 1;
     occurrences.set(name, occurrence);
-    segments.push({ name, occurrence, startTick: measures.length * beats * 12 });
+    segments.push({ name, occurrence, barNames: bars.map(bar => bar.name) });
     for (const bar of bars) measures.push(bar);
   }
-  return {
+  const result = {
     title: fields.get('标题')?.content || '未命名乐谱',
     audioName: fields.get('伴奏')?.content || '',
-    meter, beats, bpm, offset, parts, measures, segments,
-    endTick: measures.length * beats * 12,
+    meter, beats, bpm, offset, parts, measures, segments, tempos,
+    barNames: new Set(templates.keys()),
+    sectionNames: new Set(sections.keys()),
   };
+  rebuildTempo(result);
+  return result;
 }
 
 function updateField(source, field, value) {
@@ -177,10 +189,115 @@ function updateField(source, field, value) {
   return lines.join(newline);
 }
 
-function tickAt(seconds, bpm, offset) {
-  return (seconds - offset) * bpm / 5;
+function updateTempo(source, name, value) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const lines = source.split(/\r?\n/);
+  const blocks = [];
+  for (let start = 0; start < lines.length; start++) {
+    if (!/^\s*\[\s*速度\s*\]\s*(?:#.*)?$/.test(lines[start])) continue;
+    let end = lines.length;
+    for (let next = start + 1; next < lines.length; next++) {
+      if (/^\s*\[/.test(lines[next])) { end = next; break; }
+    }
+    blocks.push({ start, end });
+  }
+  if (!blocks.length) {
+    const header = lines.findIndex(line => /^\s*\[/.test(line));
+    const insert = header === -1 ? lines.length : header;
+    lines.splice(insert, 0, '[速度]', `${name} = ${value}`, '');
+    return lines.join(newline);
+  }
+  for (const { start, end } of blocks) {
+    for (let index = start + 1; index < end; index++) {
+      const entry = tempoLinePattern.exec(lines[index]);
+      if (entry?.[2] !== name) continue;
+      const [, indent, key, separator, , suffix] = entry;
+      lines[index] = `${indent}${key}${separator}${value}${suffix}`;
+      return lines.join(newline);
+    }
+  }
+  const { start, end } = blocks[0];
+  let insert = end;
+  while (insert > start + 1 && !lines[insert - 1].trim()) insert--;
+  lines.splice(insert, 0, `${name} = ${value}`);
+  return lines.join(newline);
 }
 
-function secondsAt(tick, bpm, offset) {
-  return offset + tick * 5 / bpm;
+function rebuildTempo(score) {
+  for (const segment of score.segments) {
+    const sectionBpm = score.tempos.get(segment.name)?.bpm ?? score.bpm;
+    segment.bpm = sectionBpm;
+    segment.barBpms = segment.barNames.map(name => score.tempos.get(name)?.bpm ?? sectionBpm);
+  }
+  return buildTiming(score);
+}
+
+function buildTiming(score) {
+  const barTicks = score.beats * 12;
+  const breakpoints = [];
+  let tick = 0;
+  let seconds = score.offset;
+  let lastBpm;
+  for (const segment of score.segments) {
+    segment.startTick = tick;
+    for (const bpm of segment.barBpms) {
+      if (bpm !== lastBpm) {
+        breakpoints.push({ startTick: tick, startSeconds: seconds, bpm });
+        lastBpm = bpm;
+      }
+      tick += barTicks;
+      seconds += barTicks * 5 / bpm;
+    }
+    segment.endTick = tick;
+  }
+  if (!breakpoints.length) breakpoints.push({ startTick: 0, startSeconds: score.offset, bpm: score.bpm });
+  score.endTick = tick;
+  score.timing = { breakpoints, endTick: tick, endSeconds: seconds };
+  return score.timing;
+}
+
+function lastBreakpoint(list, key, value) {
+  let low = 0;
+  let high = list.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (list[mid][key] <= value) low = mid;
+    else high = mid - 1;
+  }
+  return list[low];
+}
+
+function tickAt(seconds, timing) {
+  if (!timing?.breakpoints?.length) throw new Error('缺少分段计时表');
+  const point = lastBreakpoint(timing.breakpoints, 'startSeconds', seconds);
+  return point.startTick + (seconds - point.startSeconds) * point.bpm / 5;
+}
+
+function secondsAt(tick, timing) {
+  if (!timing?.breakpoints?.length) throw new Error('缺少分段计时表');
+  const point = lastBreakpoint(timing.breakpoints, 'startTick', tick);
+  return point.startSeconds + (tick - point.startTick) * 5 / point.bpm;
+}
+
+function tempoTargetAt(score, tick) {
+  if (!Number.isFinite(tick)) return undefined;
+  const barTicks = score.beats * 12;
+  const at = Math.min(tick, Math.max(0, score.endTick - 1e-6));
+  const barIndex = Math.floor(at / barTicks);
+  if (barIndex < 0 || barIndex >= score.measures.length) return undefined;
+  const barName = score.measures[barIndex].name;
+  if (score.tempos.has(barName)) return { name: barName, kind: '小节' };
+  const index = score.segments.findLastIndex(segment => segment.startTick <= at);
+  if (index < 0) return undefined;
+  const name = score.segments[index].name;
+  return { name, kind: '乐段' };
+}
+
+function bpmAt(score, tick) {
+  const target = tempoTargetAt(score, tick);
+  if (!target) return score.bpm;
+  const entry = score.tempos.get(target.name);
+  if (entry) return entry.bpm;
+  const index = score.segments.findLastIndex(segment => segment.startTick <= tick);
+  return index >= 0 ? score.segments[index].bpm : score.bpm;
 }
