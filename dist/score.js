@@ -1,8 +1,8 @@
 'use strict';
 
-const example = `# ABCBA 课堂测试谱，校准数值按所选录音修改
+const example = `# ABCBA 课堂测试谱（4/4），校准数值按所选录音修改
 标题: 威廉·退尔终曲 · 课堂练习
-拍号: 2/4
+拍号: 4/4
 速度: 120
 伴奏: william-tell-local.mp3
 起始时间: 8.400
@@ -13,22 +13,22 @@ W = 双响筒 🪵
 S = 沙锤 🪇
 
 [小节 走步]
-D: X -
-W: - x
+D: X - X -
+W: - x - x
 
 [小节 马蹄]
-D: X x
-W: --xx --xx
+D: X x X x
+W: --xx --xx --xx --xx
 
 [小节 齐奏]
-D: X -
-W: X -
-S: X -
+D: X - X -
+W: X - X -
+S: X - X -
 
 [乐段]
-A = 走步*4
-B = (马蹄 走步)*2
-C = 齐奏*4
+A = 走步*2
+B = 马蹄 走步
+C = 齐奏*2
 
 [曲式]
 A B C B A`;

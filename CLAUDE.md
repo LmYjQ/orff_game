@@ -25,6 +25,7 @@ Then open http://localhost:8000. Verification is manual in the browser: the defa
 - `dist/app.js` — UI wiring, canvas rendering, audio playback, calibration. Depends on globals from `score.js`, so script order in `index.html` matters (`score.js` then `app.js`, both `defer`).
 - `dist/style.css` — all styling, including the `body.project` projection mode.
 - `dist/media/william-tell.ogg` — default classroom recording (中国交响乐团 - 威廉退尔序曲), referenced by `defaultMedia` in `app.js`.
+- `docs/乐谱编辑约定.md` — Chinese author-facing reference for the OrffScript format (fields, sections, limits, errors).
 
 ## Architecture
 
