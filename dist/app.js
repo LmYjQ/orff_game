@@ -115,12 +115,11 @@ function draw(tick) {
   const labelWidth = Math.min(145, width * 0.3);
   const guide = labelWidth + 22;
   const beatWidth = Math.max(48, (width - guide) / 7);
-  const barTicks = score.beats * 12;
   const rowHeight = (height - 30) / score.parts.length;
   const displayTick = Math.min(tick, score.endTick);
   const xAt = at => guide + (at - displayTick) / 12 * beatWidth;
-  const first = Math.max(0, Math.floor((displayTick - 22 / beatWidth * 12) / barTicks));
-  const last = Math.min(score.measures.length - 1, Math.floor((displayTick + (width - guide) / beatWidth * 12) / barTicks));
+  const first = Math.max(0, measureIndexAt(score, displayTick - 22 / beatWidth * 12) - 1);
+  const last = Math.min(score.measures.length - 1, measureIndexAt(score, displayTick + (width - guide) / beatWidth * 12));
 
   for (const [row, part] of score.parts.entries()) {
     const top = 30 + row * rowHeight;
@@ -138,8 +137,10 @@ function draw(tick) {
   context.clip();
   for (let index = first; index <= last; index++) {
     const bar = score.measures[index];
-    const start = index * barTicks;
-    for (let beat = 0; beat < score.beats; beat++) {
+    const start = score.measureStarts[index];
+    const ticks = score.measureTicks[index];
+    const beatCount = Math.ceil(ticks / 12 - 1e-9);
+    for (let beat = 0; beat < beatCount; beat++) {
       const x = xAt(start + beat * 12);
       context.fillStyle = beat ? '#e0e4d6' : '#a4b6a6';
       context.fillRect(x, 25, beat ? 1 : 2, height - 25);
@@ -154,10 +155,12 @@ function draw(tick) {
       const groups = bar.patterns.get(part.id) || [];
       const y = 30 + (row + 0.5) * rowHeight;
       for (const [beat, group] of groups.entries()) {
+        if (beat * 12 >= ticks - 1e-9) break;
         for (let slot = 0; slot < group.length; slot++) {
           const symbol = group[slot];
           if (symbol === '-') continue;
           const at = start + 12 * (beat + slot / group.length);
+          if (at >= start + ticks - 1e-9) continue;
           const near = Math.abs(at - tick) <= Math.min(1.35, 5 / group.length);
           const radius = Math.min(symbol === 'X' ? 12 : 8, beatWidth / group.length * 0.42, rowHeight * 0.28);
           context.beginPath();
@@ -192,30 +195,43 @@ function renderWaveLayer(width, height, ratio, pxPerSecond) {
   context.fillStyle = '#f9f8ed';
   context.fillRect(0, 0, width, height);
   if (score?.timing) {
-    const firstBeat = Math.max(0, Math.ceil(tickAt(waveView.start, score.timing) / 12));
-    const lastBeat = Math.min(
-      Math.floor(score.endTick / 12),
-      Math.ceil(tickAt(waveView.end, score.timing) / 12),
-      firstBeat + 4000,
-    );
-    for (let beat = firstBeat; beat <= lastBeat; beat++) {
-      const start = secondsAt(beat * 12, score.timing);
-      const beatPixels = (secondsAt(beat * 12 + 12, score.timing) - start) * pxPerSecond;
-      const barPixels = beatPixels * score.beats;
-      const bar = beat % score.beats === 0;
-      if (bar ? barPixels < 10 : beatPixels < 6) continue;
+    const viewStartTick = tickAt(waveView.start, score.timing);
+    const viewEndTick = tickAt(waveView.end, score.timing);
+    const firstMeasure = Math.max(0, measureIndexAt(score, viewStartTick) - 1);
+    const lastMeasure = Math.min(score.measures.length - 1, measureIndexAt(score, viewEndTick));
+    for (let index = firstMeasure; index <= lastMeasure; index++) {
+      const startTick = score.measureStarts[index];
+      const ticks = score.measureTicks[index];
+      // 拍线按每小节自身的起点绘制，半小节不会让后续拍线与谱面错位。
+      const beatCount = Math.ceil(ticks / 12 - 1e-9);
+      for (let beat = 1; beat < beatCount; beat++) {
+        const at = startTick + beat * 12;
+        const beatStart = secondsAt(at, score.timing);
+        const beatPixels = (secondsAt(at + 12, score.timing) - beatStart) * pxPerSecond;
+        if (beatPixels < 6) continue;
+        const x = Math.round((beatStart - waveView.start) * pxPerSecond) + 0.5;
+        context.strokeStyle = 'rgba(35, 92, 71, 0.14)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(x, 20);
+        context.lineTo(x, height);
+        context.stroke();
+      }
+      const start = secondsAt(startTick, score.timing);
+      const measurePixels = (secondsAt(startTick + ticks, score.timing) - start) * pxPerSecond;
+      if (measurePixels < 10) continue;
       const x = Math.round((start - waveView.start) * pxPerSecond) + 0.5;
-      context.strokeStyle = bar ? 'rgba(35, 92, 71, 0.42)' : 'rgba(35, 92, 71, 0.14)';
-      context.lineWidth = bar ? 1.5 : 1;
+      context.strokeStyle = 'rgba(35, 92, 71, 0.42)';
+      context.lineWidth = 1.5;
       context.beginPath();
-      context.moveTo(x, bar ? 14 : 20);
+      context.moveTo(x, 14);
       context.lineTo(x, height);
       context.stroke();
-      if (bar && barPixels >= 26) {
+      if (measurePixels >= 26) {
         context.fillStyle = 'rgba(35, 92, 71, 0.62)';
         context.font = '11px system-ui, sans-serif';
         context.textBaseline = 'top';
-        context.fillText(String(beat / score.beats + 1), x + 3, 2);
+        context.fillText(String(index + 1), x + 3, 2);
       }
     }
   }
@@ -313,9 +329,8 @@ function refresh() {
   const seconds = audio.currentTime;
   const rawTick = tickAt(seconds, score.timing);
   const tick = Math.abs(rawTick - Math.round(rawTick)) < 1e-7 ? Math.round(rawTick) : rawTick;
-  const barTicks = score.beats * 12;
-  const bar = Math.min(score.measures.length - 1, Math.max(0, Math.floor(tick / barTicks)));
-  const beat = Math.floor((Math.max(tick, 0) % barTicks) / 12) + 1;
+  const bar = score.measures.length ? measureIndexAt(score, Math.max(0, tick)) : 0;
+  const beat = Math.floor((Math.max(tick, 0) - (score.measureStarts[bar] ?? 0)) / 12) + 1;
   ui.position.textContent = !loaded ? '等待录音' : tick < 0 ? '准备' : tick >= score.endTick
     ? '谱面结束' : `第 ${bar + 1} 小节 · 第 ${beat} 拍`;
   ui.play.textContent = audio.paused ? '播放' : '暂停';
@@ -342,7 +357,7 @@ function refresh() {
     const target = secondsAt(score.segments[index].startTick, score.timing);
     button.disabled = !loaded || target >= audio.duration;
     button.setAttribute('aria-current', String(index === active && loaded));
-    button.title = loaded ? `第 ${score.segments[index].startTick / barTicks + 1} 小节 · ${format(target)} 秒` : '请先选择录音';
+    button.title = loaded ? `第 ${score.segments[index].startMeasure + 1} 小节 · ${format(target)} 秒` : '请先选择录音';
   }
   if (waveData && !audio.paused && !audio.seeking) {
     const span = viewSpan();
@@ -358,17 +373,12 @@ function refresh() {
 
 function follow() {
   frame = undefined;
-  if (!audio.paused && !audio.seeking && audio.currentTime >= endSeconds()) {
-    audio.pause();
-    audio.currentTime = endSeconds();
-  }
   refresh();
   if (!audio.paused) frame = requestAnimationFrame(follow);
 }
 
 function seekTo(seconds) {
   if (ready()) {
-    if (seconds >= endSeconds()) audio.pause();
     audio.currentTime = Math.min(audio.duration, Math.max(0, seconds));
   }
   refresh();
@@ -576,7 +586,7 @@ ui.play.addEventListener('click', () => {
     audio.pause();
     return;
   }
-  if (audio.ended || audio.currentTime >= endSeconds() - 1e-7) seekTo(0);
+  if (audio.ended || audio.currentTime >= audio.duration - 1e-7) seekTo(0);
   void play();
 });
 ui.restart.addEventListener('click', () => {
@@ -626,5 +636,28 @@ ui.save.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 loadScore(example);
-useMedia(defaultMedia.name, defaultMedia.url);
-void loadWave(defaultMedia.url);
+
+// 线上静态托管可能不支持 HTTP Range，直接指向远程音频时浏览器无法定位播放头。
+// 先把默认录音完整取回并转成 blob: URL（可任意跳转），同一份数据也用于波形。
+(async () => {
+  let blob;
+  for (let attempt = 0; attempt < 2 && !blob; attempt++) {
+    try {
+      const response = await fetch(defaultMedia.url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      blob = await response.blob();
+    } catch {
+      if (!attempt) await new Promise(resolve => setTimeout(resolve, 600));
+    }
+  }
+  if (mediaFile && mediaFile.name !== defaultMedia.name) return;
+  if (blob) {
+    useMedia(defaultMedia.name, URL.createObjectURL(blob));
+    void loadWave(blob);
+  } else {
+    // 取回失败时仍尽量给出可播放的音频，但此路径下部分浏览器无法跳转。
+    useMedia(defaultMedia.name, defaultMedia.url);
+    void loadWave(defaultMedia.url);
+    ui.mediaStatus.textContent = '默认录音加载失败，可点乐段试试；若无法跳转请刷新重试。';
+  }
+})();
