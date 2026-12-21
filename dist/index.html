@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>奥尔夫节奏谱</title>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <link rel="stylesheet" href="style.css?v=6">
-  <script defer src="score.js?v=6"></script>
-  <script defer src="app.js?v=6"></script>
+  <link rel="stylesheet" href="style.css?v=9">
+  <script defer src="score.js?v=9"></script>
+  <script defer src="app.js?v=9"></script>
 </head>
 <body>
 <main>
@@ -17,6 +17,14 @@
   </header>
   <section class="panel stage" aria-label="动态谱面">
     <div class="stage-head"><span id="position"></span><span id="summary"></span></div>
+    <div class="solo-bar">
+      <span class="solo-title">单声部练习</span>
+      <div id="soloParts" class="solo-parts" aria-label="选择练习声部"></div>
+      <button id="sfxToggle" class="sfx-toggle" aria-pressed="true">🔊 打击乐音效</button>
+      <label class="sfx-volume">音效音量 <input id="sfxVolume" type="range" min="0" max="1" step="0.01" value="0.75" aria-label="打击乐音效音量"></label>
+      <button id="sfxPreview" class="sfx-preview" title="试听当前声部的音色">试听</button>
+      <span id="soloStatus" class="solo-status"><strong id="soloCount"></strong><span id="soloHint"></span></span>
+    </div>
     <canvas id="tracks" aria-label="分声部节奏轨道"></canvas>
     <nav id="segments" aria-label="乐段跳转"></nav>
   </section>

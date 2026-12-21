@@ -17,6 +17,21 @@ h2{margin:0 0 14px;font-size:1.08rem}
 .panel{border:1px solid var(--line);border-radius:14px;background:#fffdf6;overflow:hidden}
 .stage-head{padding:13px 17px;color:var(--muted);font-size:.9rem}
 #position{font-weight:750;color:var(--green);font-size:1rem}
+.solo-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 17px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:#fbfaf1}
+.solo-title{font-size:.85rem;font-weight:750;color:var(--green);white-space:nowrap}
+.solo-parts{display:flex;gap:7px;flex-wrap:wrap;flex:1 1 260px}
+.solo-parts button{padding:6px 11px;font-size:.88rem}
+.solo-parts button.active{background:var(--green);color:#fff;border-color:var(--green)}
+.solo-parts button.active:hover{background:#194736}
+.sfx-toggle{font-size:.85rem;padding:6px 11px}
+.sfx-toggle[aria-pressed=false]{opacity:.55}
+.sfx-volume{display:inline-flex;align-items:center;gap:5px;font-size:.85rem;color:var(--muted)}
+.sfx-volume input{width:78px}
+.sfx-preview{font-size:.85rem;padding:6px 11px}
+.solo-status{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:.88rem}
+.solo-status strong{min-width:26px;text-align:center;font-size:1.35rem;line-height:1;color:var(--green);font-variant-numeric:tabular-nums}
+.solo-status.counting strong{color:#b77527}
+.solo-status.playing strong{color:#235c47}
 canvas{display:block;width:100%;height:var(--track-height,240px)}
 nav{display:flex;gap:8px;overflow:auto;padding:12px 16px}
 nav button[aria-current=true]{background:#dceadf;border-color:#739d86}
@@ -47,6 +62,12 @@ p:empty{display:none}
 body.project .teacher{display:none}
 body.project main{width:calc(100% - 36px);max-width:none}
 body.project canvas{height:max(var(--track-height,240px),55vh)}
+body.project .solo-parts button{font-size:1rem;padding:9px 15px}
+body.project .sfx-toggle{font-size:1rem;padding:9px 15px}
+body.project .sfx-volume{font-size:1rem}
+body.project .sfx-volume input{width:110px}
+body.project .sfx-preview{font-size:1rem;padding:9px 15px}
+body.project .solo-status strong{font-size:1.7rem}
 @media(max-width:700px){.teacher{grid-template-columns:1fr}.volume{font-size:.85rem}}
 .waveform{margin:12px 0;padding:12px 16px 14px}
 .wave-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}

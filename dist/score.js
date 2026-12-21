@@ -444,3 +444,76 @@ function bpmAt(score, tick) {
   const index = score.segments.findLastIndex(segment => segment.startTick <= tick);
   return index >= 0 ? score.segments[index].bpm : score.bpm;
 }
+
+// 单声部练习：从 fromTick（含）起该声部下一个音符的 tick；没有则返回 null。
+// 与 draw() 一致按每拍 12 tick 定位，半小节只取小节时长内的部分。
+function nextNoteTick(compiled, partId, fromTick) {
+  const from = Math.max(0, Number.isFinite(fromTick) ? fromTick : 0);
+  const first = measureIndexAt(compiled, from);
+  for (let index = first; index < compiled.measures.length; index++) {
+    const groups = compiled.measures[index].patterns.get(partId) || [];
+    const start = compiled.measureStarts[index];
+    const ticks = compiled.measureTicks[index];
+    for (let beat = 0; beat < groups.length; beat++) {
+      if (beat * 12 >= ticks - 1e-9) break;
+      const cells = groups[beat];
+      for (let slot = 0; slot < cells.length; slot++) {
+        if (cells[slot] === '-') continue;
+        const at = start + 12 * (beat + slot / cells.length);
+        if (at >= start + ticks - 1e-9) continue;
+        if (at >= from - 1e-6) return at;
+      }
+    }
+  }
+  return null;
+}
+
+// 单声部练习：返回 (fromTick, toTick] 区间内该声部所有音符的 tick（升序）。
+// 与 draw() / nextNoteTick() 使用同一套按拍 12 tick 的定位规则。
+function noteTicksBetween(compiled, partId, fromTick, toTick) {
+  const hits = [];
+  const from = fromTick;
+  const to = Math.min(compiled.endTick, toTick);
+  if (to <= from) return hits;
+  const first = measureIndexAt(compiled, from);
+  for (let index = first; index < compiled.measures.length; index++) {
+    const start = compiled.measureStarts[index];
+    if (start >= to) break;
+    const groups = compiled.measures[index].patterns.get(partId) || [];
+    const ticks = compiled.measureTicks[index];
+    for (let beat = 0; beat < groups.length; beat++) {
+      if (beat * 12 >= ticks - 1e-9) break;
+      const cells = groups[beat];
+      for (let slot = 0; slot < cells.length; slot++) {
+        if (cells[slot] === '-') continue;
+        const at = start + 12 * (beat + slot / cells.length);
+        if (at >= start + ticks - 1e-9) continue;
+        if (at > from + 1e-6 && at <= to + 1e-6) hits.push(at);
+      }
+    }
+  }
+  return hits;
+}
+
+// 单声部练习：当前是否演奏，以及休息时还差多少整拍开始。
+// 返回 { playing, nextTick, beatsLeft }；beatsLeft 至少为 1，无后续音符时为 null。
+function partStateAt(compiled, partId, tick) {
+  const at = Number.isFinite(tick) ? tick : 0;
+  let playing = false;
+  if (at >= 0 && at < compiled.endTick) {
+    const index = measureIndexAt(compiled, at);
+    const start = compiled.measureStarts[index];
+    const groups = compiled.measures[index].patterns.get(partId) || [];
+    const beatInBar = Math.floor((at - start) / 12);
+    const group = groups[beatInBar] || '';
+    const within = (at - start) - beatInBar * 12;
+    const slot = Math.max(0, Math.min(group.length ? group.length - 1 : 0, Math.floor(within / 12 * group.length)));
+    playing = group[slot] === 'x' || group[slot] === 'X';
+  }
+  const nextTick = at >= compiled.endTick ? null : nextNoteTick(compiled, partId, at);
+  return {
+    playing,
+    nextTick,
+    beatsLeft: nextTick === null ? null : Math.max(1, Math.ceil((nextTick - at) / 12 - 1e-6)),
+  };
+}

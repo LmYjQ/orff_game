@@ -10,6 +10,14 @@ let mediaUrl;
 let mediaFile;
 let frame;
 let segmentButtons = [];
+let soloButtons = [];
+let soloPartId = null;
+let sfxContext;
+let sfxMaster;
+let sfxEnabled = true;
+let lastTick = 0;
+let lastTickValid = false;
+let noiseBuffer;
 let scoreFileRequest = 0;
 let taps = [];
 let timingEpoch = 0;
@@ -100,6 +108,111 @@ async function loadWave(source) {
   }
 }
 
+// ===== 单声部打击乐音效：Web Audio 程序合成，无需下载音频素材 =====
+function sfxSetup() {
+  if (sfxContext) return sfxContext;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return null;
+  sfxContext = new AudioContextClass();
+  sfxMaster = sfxContext.createGain();
+  sfxMaster.gain.value = ui.sfxVolume ? ui.sfxVolume.valueAsNumber : 0.75;
+  sfxMaster.connect(sfxContext.destination);
+  const length = Math.ceil(sfxContext.sampleRate * 0.6);
+  noiseBuffer = sfxContext.createBuffer(1, length, sfxContext.sampleRate);
+  const data = noiseBuffer.getChannelData(0);
+  for (let index = 0; index < length; index++) data[index] = Math.random() * 2 - 1;
+  return sfxContext;
+}
+
+function sfxResume() {
+  if (!sfxSetup()) return;
+  if (sfxContext.state === 'suspended') void sfxContext.resume();
+}
+
+function sfxTone(at, freq, endFreq, peak, decay, type = 'sine') {
+  const osc = sfxContext.createOscillator();
+  const gain = sfxContext.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, at);
+  if (endFreq && endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(endFreq, at + decay);
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(peak, at + 0.006);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+  osc.connect(gain).connect(sfxMaster);
+  osc.start(at);
+  osc.stop(at + decay + 0.02);
+}
+
+function sfxNoise(at, filterType, freq, q, peak, decay) {
+  const src = sfxContext.createBufferSource();
+  src.buffer = noiseBuffer;
+  const filter = sfxContext.createBiquadFilter();
+  filter.type = filterType;
+  filter.frequency.value = freq;
+  filter.Q.value = q;
+  const gain = sfxContext.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(peak, at + 0.004);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+  src.connect(filter).connect(gain).connect(sfxMaster);
+  src.start(at, Math.random() * 0.2);
+  src.stop(at + decay + 0.02);
+}
+
+const sfxVoices = {
+  D: at => { // 大鼓：低频下扫 + 鼓皮噪声
+    sfxTone(at, 150, 52, 0.85, 0.4);
+    sfxNoise(at, 'lowpass', 420, 0.8, 0.18, 0.09);
+  },
+  W: at => { // 木鱼：短促木质敲击
+    sfxTone(at, 1150, 760, 0.3, 0.13, 'triangle');
+    sfxNoise(at, 'bandpass', 2100, 5, 0.18, 0.07);
+  },
+  R: at => { // 串铃：高频金属串铃
+    for (const [ratio, peak] of [[1, 0.2], [1.63, 0.14], [2.37, 0.09]]) {
+      sfxTone(at, 3100 * ratio, 3100 * ratio * 0.97, peak, 0.28);
+    }
+    sfxNoise(at, 'highpass', 5200, 0.7, 0.22, 0.16);
+  },
+  S: at => { // 铃鼓：沙沙鼓面 + 铃片
+    sfxNoise(at, 'bandpass', 3800, 1.2, 0.55, 0.22);
+    sfxNoise(at, 'highpass', 6500, 0.7, 0.24, 0.3);
+    sfxTone(at, 1200, 900, 0.12, 0.1, 'triangle');
+  },
+  T: at => { // 三角铁：高频泛音长衰减
+    for (const [ratio, peak] of [[1, 0.28], [2.76, 0.12], [5.4, 0.06]]) {
+      sfxTone(at, 2600 * ratio, 2600 * ratio, peak, 0.85);
+    }
+  },
+};
+
+// 播放头经过选中声部的音符时触发音效；首次进入、回退或大幅跳转时重新定位，
+// 不补发积压音符。偏移按音频时钟计算，确保与伴奏对齐。
+function updateSfx(tick, loaded) {
+  const part = score.parts.find(p => p.id === soloPartId);
+  const voice = part && sfxEnabled ? sfxVoices[part.id] : undefined;
+  if (!voice || !loaded || audio.paused || tick < 0 || tick >= score.endTick) {
+    lastTickValid = false;
+    return;
+  }
+  const at = Math.max(0, tick);
+  if (!lastTickValid || at < lastTick - 0.5 || at - lastTick > 24) {
+    lastTick = at - 1e-4;
+    lastTickValid = true;
+  }
+  const hits = noteTicksBetween(score, soloPartId, lastTick, at);
+  if (hits.length) {
+    sfxResume();
+    if (sfxContext) {
+      for (const hit of hits) {
+        const delay = secondsAt(hit, score.timing) - audio.currentTime;
+        voice(sfxContext.currentTime + Math.max(0, delay));
+      }
+    }
+  }
+  lastTick = at;
+}
+
 function draw(tick) {
   const { width, height } = tracks.getBoundingClientRect();
   if (!width || !height) return;
@@ -121,14 +234,27 @@ function draw(tick) {
   const first = Math.max(0, measureIndexAt(score, displayTick - 22 / beatWidth * 12) - 1);
   const last = Math.min(score.measures.length - 1, measureIndexAt(score, displayTick + (width - guide) / beatWidth * 12));
 
+  const soloIndex = soloPartId ? score.parts.findIndex(part => part.id === soloPartId) : -1;
   for (const [row, part] of score.parts.entries()) {
     const top = 30 + row * rowHeight;
+    const color = colors[row % colors.length];
+    const dim = soloIndex >= 0 && row !== soloIndex;
     context.fillStyle = row % 2 ? '#f2f3e7' : '#f9f8ed';
     context.fillRect(0, top, width, rowHeight - 2);
-    context.fillStyle = colors[row % colors.length];
+    if (soloIndex === row) {
+      context.globalAlpha = 0.1;
+      context.fillStyle = color;
+      context.fillRect(0, top, width, rowHeight - 2);
+      context.globalAlpha = 1;
+      context.fillStyle = color;
+      context.fillRect(0, top, 4, rowHeight - 2);
+    }
+    context.globalAlpha = dim ? 0.25 : 1;
+    context.fillStyle = color;
     context.font = 'bold 15px system-ui, sans-serif';
     context.textBaseline = 'middle';
     context.fillText(part.label, 14, top + rowHeight / 2, Math.max(10, labelWidth - 20));
+    context.globalAlpha = 1;
   }
 
   context.save();
@@ -154,6 +280,7 @@ function draw(tick) {
     for (const [row, part] of score.parts.entries()) {
       const groups = bar.patterns.get(part.id) || [];
       const y = 30 + (row + 0.5) * rowHeight;
+      context.globalAlpha = soloIndex >= 0 && row !== soloIndex ? 0.25 : 1;
       for (const [beat, group] of groups.entries()) {
         if (beat * 12 >= ticks - 1e-9) break;
         for (let slot = 0; slot < group.length; slot++) {
@@ -174,12 +301,46 @@ function draw(tick) {
           context.shadowBlur = 0;
         }
       }
+      context.globalAlpha = 1;
     }
   }
   context.fillStyle = '#285d48';
   context.globalAlpha = 0.65;
   context.fillRect(guide - 1, 24, 2, height - 24);
   context.restore();
+
+  if (soloIndex >= 0 && tick < score.endTick) {
+    const state = partStateAt(score, soloPartId, tick);
+    if (!state.playing && state.beatsLeft !== null) {
+      const top = 30 + soloIndex * rowHeight;
+      const color = state.beatsLeft <= 1 ? '#b77527' : colors[soloIndex % colors.length];
+      const text = `还有 ${state.beatsLeft} 拍`;
+      context.font = 'bold 12px system-ui, sans-serif';
+      context.textBaseline = 'middle';
+      const badgeWidth = Math.min(context.measureText(text).width + 18, labelWidth - 12);
+      const badgeHeight = 19;
+      const badgeX = 9;
+      const badgeY = top + rowHeight - badgeHeight - 5;
+      context.beginPath();
+      context.moveTo(badgeX + 5, badgeY);
+      context.lineTo(badgeX + badgeWidth - 5, badgeY);
+      context.quadraticCurveTo(badgeX + badgeWidth, badgeY, badgeX + badgeWidth, badgeY + 5);
+      context.lineTo(badgeX + badgeWidth, badgeY + badgeHeight - 5);
+      context.quadraticCurveTo(badgeX + badgeWidth, badgeY + badgeHeight, badgeX + badgeWidth - 5, badgeY + badgeHeight);
+      context.lineTo(badgeX + 5, badgeY + badgeHeight);
+      context.quadraticCurveTo(badgeX, badgeY + badgeHeight, badgeX, badgeY + badgeHeight - 5);
+      context.lineTo(badgeX, badgeY + 5);
+      context.quadraticCurveTo(badgeX, badgeY, badgeX + 5, badgeY);
+      context.closePath();
+      context.globalAlpha = 0.18;
+      context.fillStyle = color;
+      context.fill();
+      context.globalAlpha = 1;
+      context.fillStyle = color;
+      context.textAlign = 'left';
+      context.fillText(text, badgeX + 9, badgeY + badgeHeight / 2 + 0.5, badgeWidth - 14);
+    }
+  }
 }
 
 function renderWaveLayer(width, height, ratio, pxPerSecond) {
@@ -323,6 +484,63 @@ function zoomWave(factor, anchorTime) {
   setWaveView(anchor - nextSpan * keep, anchor - nextSpan * keep + nextSpan);
 }
 
+function syncSoloButtons() {
+  for (const [index, button] of soloButtons.entries()) {
+    const id = index === 0 ? null : score.parts[index - 1].id;
+    const active = id === soloPartId;
+    button.setAttribute('aria-pressed', String(active));
+    button.classList.toggle('active', active);
+  }
+}
+
+function buildSoloControls() {
+  if (soloPartId && !score.parts.some(part => part.id === soloPartId)) soloPartId = null;
+  const choices = [{ id: null, label: '全声部' }, ...score.parts.map(part => ({ id: part.id, label: part.label }))];
+  soloButtons = choices.map(({ id, label }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      soloPartId = id;
+      lastTickValid = false;
+      sfxResume();
+      syncSoloButtons();
+      refresh();
+    });
+    return button;
+  });
+  ui.soloParts.replaceChildren(...soloButtons);
+  syncSoloButtons();
+}
+
+function updateSoloStatus(tick) {
+  const part = score.parts.find(item => item.id === soloPartId);
+  if (!part) {
+    ui.soloStatus.classList.remove('counting', 'playing');
+    ui.soloCount.textContent = '';
+    ui.soloHint.textContent = sfxEnabled ? '选择声部后播放打击乐音效' : '';
+    return;
+  }
+  const state = partStateAt(score, soloPartId, tick);
+  ui.soloStatus.classList.toggle('counting', !state.playing && state.beatsLeft !== null && tick < score.endTick);
+  ui.soloStatus.classList.toggle('playing', state.playing);
+  if (tick >= score.endTick) {
+    ui.soloCount.textContent = '';
+    ui.soloHint.textContent = `${part.label} · 谱面结束`;
+    return;
+  }
+  if (state.playing) {
+    ui.soloCount.textContent = '♪';
+    ui.soloHint.textContent = `${part.label} · 正在演奏`;
+  } else if (state.beatsLeft !== null) {
+    ui.soloCount.textContent = String(state.beatsLeft);
+    ui.soloHint.textContent = `拍后开始 · ${part.label}`;
+  } else {
+    ui.soloCount.textContent = '';
+    ui.soloHint.textContent = `${part.label} · 本曲无音符`;
+  }
+}
+
 function refresh() {
   if (!score) return;
   const loaded = ready();
@@ -367,7 +585,10 @@ function refresh() {
       waveSignatureCache = '';
     }
   }
-  draw(loaded ? tick : 0);
+  const displayTick = loaded ? tick : 0;
+  updateSfx(tick, loaded);
+  updateSoloStatus(displayTick);
+  draw(displayTick);
   drawWave();
 }
 
@@ -413,6 +634,7 @@ function loadScore(text) {
     return button;
   });
   ui.segments.replaceChildren(...segmentButtons);
+  buildSoloControls();
   ui.scoreStatus.textContent = '乐谱已应用';
   refresh();
   return true;
@@ -575,6 +797,7 @@ audio.addEventListener('play', () => {
 });
 
 async function play() {
+  sfxResume();
   try {
     await audio.play();
   } catch (error) {
@@ -595,6 +818,26 @@ ui.restart.addEventListener('click', () => {
 });
 ui.seek.addEventListener('input', () => seekTo(ui.seek.valueAsNumber));
 ui.volume.addEventListener('input', () => { audio.volume = ui.volume.valueAsNumber; });
+ui.sfxVolume.addEventListener('input', () => {
+  if (sfxMaster) sfxMaster.gain.value = ui.sfxVolume.valueAsNumber;
+});
+ui.sfxToggle.addEventListener('click', () => {
+  sfxEnabled = !sfxEnabled;
+  ui.sfxToggle.setAttribute('aria-pressed', String(sfxEnabled));
+  ui.sfxToggle.textContent = sfxEnabled ? '🔊 打击乐音效' : '🔇 音效已关';
+  lastTickValid = false;
+  if (sfxEnabled) sfxResume();
+});
+ui.sfxPreview.addEventListener('click', () => {
+  const part = score.parts.find(p => p.id === soloPartId);
+  const voice = part ? sfxVoices[part.id] : undefined;
+  if (!voice) {
+    ui.soloHint.textContent = '请先选择一个打击乐声部';
+    return;
+  }
+  sfxResume();
+  if (sfxContext) voice(sfxContext.currentTime + 0.01);
+});
 ui.project.addEventListener('click', () => {
   const active = document.body.classList.toggle('project');
   ui.project.setAttribute('aria-pressed', String(active));
