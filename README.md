@@ -4,6 +4,10 @@
 
 纯前端实现，**无依赖、无构建步骤**，`dist/` 目录即源码与可直接部署的页面。
 
+## 在线预览
+
+[直接打开课堂演示](https://orff-rhythm-score-16673.app.workbuddy.host/?sharecode=BKJULHU3ED)
+
 ## 功能
 
 - **多声部滚动谱面**：按时间轴展示各乐器声部的音符，播放头与音频实时同步
